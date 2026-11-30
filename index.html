@@ -531,9 +531,28 @@
         </div>
       </details>
 
-      <!-- 7. Edit Sheet Link -->
-      <a id="adminSheetLink" href="#" target="_blank" class="btn-main" style="display:block; padding:0.75rem; margin-top:1.5rem; border-radius:0.5rem; text-align:center;">📝 Edit Score Data Sheet for Group</a>
-    </div>
+      <!-- 7. Edit Sheet Links (Schedule & Score) -->
+      <div style="display:flex; gap:0.75rem; margin-top:1.5rem; flex-wrap:wrap;">
+        <a id="adminSchedSheetLink"
+           href="#"
+           target="_blank"
+           rel="noopener noreferrer"
+           onclick="handleAdminSheetLinkClick(event, 'Sched')"
+           class="btn-main"
+           style="flex:1; min-width:180px; padding:0.75rem; border-radius:0.5rem; text-align:center;">
+          📅 Open Schedule Sheet
+        </a>
+        
+        <a id="adminScoreSheetLink"
+           href="#"
+           target="_blank"
+           rel="noopener noreferrer"
+           onclick="handleAdminSheetLinkClick(event, 'Score')"
+           class="btn-main"
+           style="flex:1; min-width:180px; padding:0.75rem; border-radius:0.5rem; text-align:center;">
+          📝 Edit Score Sheet
+        </a>
+      </div>
   </div>
 
   <!-- Script Dependencies -->

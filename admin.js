@@ -321,6 +321,9 @@ function initAdminView() {
   }
 
   loadAdminPlayerData(null, false);
+  updateAdminSheetLinks(getAdminSelectedGroup());
+  updateAdminSheetLinks(newGroup);
+
   if (typeof adminPollingInterval !== 'undefined' && adminPollingInterval) {
     clearInterval(adminPollingInterval);
   }
@@ -1207,3 +1210,94 @@ function isAdminPlayerCheckedIn(player) {
   }
   return false;
 }
+
+const adminSheetUrlCache = {};
+
+/**
+ * Fetches and updates both the Schedule and Score Google Sheet links for the active group.
+ */
+async function updateAdminSheetLinks(groupName) {
+  const schedLinkEl = document.getElementById('adminSchedSheetLink') || document.getElementById('adminSheetLink');
+  const scoreLinkEl = document.getElementById('adminScoreSheetLink');
+  if (!schedLinkEl && !scoreLinkEl) return null;
+
+  const group = groupName || getAdminSelectedGroup();
+
+  if (schedLinkEl) {
+    schedLinkEl.textContent = `📅 Open ${group} Schedule Sheet`;
+    schedLinkEl.rel = 'noopener noreferrer';
+  }
+  if (scoreLinkEl) {
+    scoreLinkEl.textContent = `📝 Edit ${group} Score Sheet`;
+    scoreLinkEl.rel = 'noopener noreferrer';
+  }
+
+  if (adminSheetUrlCache[group]) {
+    if (schedLinkEl && adminSheetUrlCache[group].schedUrl) {
+      schedLinkEl.href = adminSheetUrlCache[group].schedUrl;
+    }
+    if (scoreLinkEl && adminSheetUrlCache[group].scoreUrl) {
+      scoreLinkEl.href = adminSheetUrlCache[group].scoreUrl;
+    }
+    return adminSheetUrlCache[group];
+  }
+
+  try {
+    const res = await apiCall('getAdminSheetUrl', {
+      group: group,
+      groupName: group
+    });
+    const payload = (res && res.data && typeof res.data === 'object') ? res.data : res;
+
+    if (payload && (payload.schedUrl || payload.scoreUrl || payload.url)) {
+      const urls = {
+        schedUrl: payload.schedUrl || payload.url || '',
+        scoreUrl: payload.scoreUrl || payload.url || ''
+      };
+      adminSheetUrlCache[group] = urls;
+
+      if (schedLinkEl && urls.schedUrl) schedLinkEl.href = urls.schedUrl;
+      if (scoreLinkEl && urls.scoreUrl) scoreLinkEl.href = urls.scoreUrl;
+      return urls;
+    }
+  } catch (err) {
+    console.error('updateAdminSheetLinks error:', err);
+  }
+  return null;
+}
+
+/**
+ * Fallback click handler if a user clicks either sheet link before pre-fetch completes.
+ * @param {Event} e
+ * @param {'Sched'|'Score'} tabType
+ */
+async function handleAdminSheetLinkClick(e, tabType = 'Sched') {
+  const linkEl = e.currentTarget;
+  const currentHref = linkEl.getAttribute('href');
+
+  if (currentHref && currentHref !== '#' && currentHref.startsWith('http')) {
+    return;
+  }
+
+  e.preventDefault();
+  const popup = window.open('about:blank', '_blank', 'noopener,noreferrer');
+  const urls = await updateAdminSheetLinks(getAdminSelectedGroup());
+  const targetUrl = urls
+    ? (tabType === 'Score' ? urls.scoreUrl : urls.schedUrl)
+    : null;
+
+  if (targetUrl) {
+    if (popup) popup.location.href = targetUrl;
+    else window.location.href = targetUrl;
+  } else {
+    if (popup) popup.close();
+    alert(`Unable to resolve Google Sheet URL for ${tabType}.`);
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const linkEl = document.getElementById('adminSheetLink');
+  if (linkEl) {
+    linkEl.addEventListener('click', handleAdminSheetLinkClick);
+  }
+});

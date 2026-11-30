@@ -81,24 +81,47 @@ function getAvailableGroups() { return GROUPS; }
 var _ROSTER_LOOKUP_CACHE = null;
 
 function isCheckInTrue(val) {
-  if (typeof isValidCheckInCell_ === "function") {
-    return isValidCheckInCell_(val);
+
+  if (val === null || val === undefined || val === "" || val === false || val === 0) {
+    return false;
   }
-  if (val === null || val === undefined || val === false || val === "") return false;
+
+  const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
+  const CLOCK_SKEW_MS = 5 * 60 * 1000;
+  const now = Date.now();
+
   if (val instanceof Date) {
-    if (val.getFullYear() < 2020) return false; // Rejects 12/30/1899 time-only values
-    const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
-    const now = Date.now();
-    return (now - val.getTime()) <= FOUR_HOURS_MS && (val.getTime() - now) <= 5 * 60 * 1000;
+    const ms = val.getTime();
+    return !isNaN(ms) && (now - ms) <= FOUR_HOURS_MS && (ms - now) <= CLOCK_SKEW_MS;
   }
-  const str = String(val).trim().toLowerCase();
-  if (str === "x") return true;
-  if (["", "false", "true", "0", "1", "no", "yes", "unchecked", "none", "n/a"].includes(str)) return false;
-  if (str.includes("1899") || /^\d{1,2}:\d{2}(:\d{2})?(\s*[ap]m)?$/i.test(str)) return false;
-  const parsed = Date.parse(str);
-  return !isNaN(parsed) && (Date.now() - parsed) <= 4 * 60 * 60 * 1000;
+
+  const str = String(val).trim();
+  if (!str) return false;
+
+  const lower = str.toLowerCase();
+  if (lower === "x") return true;
+
+  if (["false", "true", "no", "yes", "0", "1", "unchecked", "none", "n/a"].includes(lower)) {
+    return false;
+  }
+
+  const parsedMs = Date.parse(str);
+  if (!isNaN(parsedMs)) {
+    return (now - parsedMs) <= FOUR_HOURS_MS && (parsedMs - now) <= CLOCK_SKEW_MS;
+  }
+
+  return false;
+    
 }
 
+
+/**
+ * Validates whether a Check-In cell value represents an active check-in:
+ * - Explicit 'X' or 'x' entered manually in the sheet
+ * - A Date object or date string within the past 4 hours
+ */
+function isCheckInTrue_(val) {
+}
 
 
 
@@ -748,19 +771,6 @@ function harvestScoresFromSchedules(ss, data, col, targetWeekIdx, schedSheet, we
 
 
 
-/**
- * Case-insensitive column finder helper
- */
-function findColIndex(colMap, headerRow, candidateNames) {
-  for (let name of candidateNames) {
-    let lower = name.toLowerCase();
-    if (colMap[lower] !== undefined) return colMap[lower];
-    if (colMap[name] !== undefined) return colMap[name];
-    let idx = headerRow.findIndex(h => String(h).trim().toLowerCase() === lower);
-    if (idx !== -1) return idx;
-  }
-  return undefined;
-}
 
 /**
  * Parse previous-rank values.
@@ -869,27 +879,6 @@ New players, having no history, anchor near the bottom. They may finish modestly
 */
 
 
-/* ---------- feasibility (earliest-deadline-first, exact) -------------- */
-
-function rankingIsFeasible(items, usedSlots) {
-  const used = {};
-  for (const s in usedSlots) if (usedSlots[s]) used[s] = true;
-
-  const sorted = items.slice().sort(function (a, b) {
-    if (a.maxAllowed !== b.maxAllowed) return a.maxAllowed - b.maxAllowed;
-    return a.minAllowed - b.minAllowed;
-  });
-
-  for (let i = 0; i < sorted.length; i++) {
-    const it = sorted[i];
-    let placed = false;
-    for (let s = it.minAllowed; s <= it.maxAllowed; s++) {
-      if (!used[s]) { used[s] = true; placed = true; break; }
-    }
-    if (!placed) return false;
-  }
-  return true;
-}
 
 /* =========================================================================
  *  NEW-PLAYER POLICY
@@ -912,6 +901,28 @@ const NEW_PLAYER_SLACK = 0;
 const SCALE_AGAINST_RETURNER_POOL = true;
 
 const MARK_NEW_PLAYERS = false;
+
+/* ---------- feasibility (earliest-deadline-first, exact) -------------- */
+
+function rankingIsFeasible(items, usedSlots) {
+  const used = {};
+  for (const s in usedSlots) if (usedSlots[s]) used[s] = true;
+
+  const sorted = items.slice().sort(function (a, b) {
+    if (a.maxAllowed !== b.maxAllowed) return a.maxAllowed - b.maxAllowed;
+    return a.minAllowed - b.minAllowed;
+  });
+
+  for (let i = 0; i < sorted.length; i++) {
+    const it = sorted[i];
+    let placed = false;
+    for (let s = it.minAllowed; s <= it.maxAllowed; s++) {
+      if (!used[s]) { used[s] = true; placed = true; break; }
+    }
+    if (!placed) return false;
+  }
+  return true;
+}
 
 /* ---------- window construction --------------------------------------- */
 
@@ -1128,21 +1139,22 @@ function computeMixedRankings(activePlayers) {
 
 function sortActivePlayersForSheet(sheet) {
   const ss = (typeof getDb === "function") ? getDb() : SpreadsheetApp.getActiveSpreadsheet();
-  if (typeof sheet === "string") {
+  if (!sheet) {
+    sheet = (typeof getValidActiveScoreSheet === "function") ? getValidActiveScoreSheet() : ss.getActiveSheet();
+  } else if (typeof sheet === "string") {
     const clean = sheet.replace(/^(Score|Sched|Rankings)\s*/i, "").trim();
     sheet = ss.getSheetByName("Score " + clean) || ss.getSheetByName(sheet);
   }
   if (!sheet) return "⚠️ Error: Target Score sheet not found.";
 
   if (typeof logDebug === "function") {
-    logDebug("sortActivePlayersForSheet", "Sorting active players via bounded rankings (ignoring current week play status)", sheet.getName());
+    logDebug("sortActivePlayersForSheet", "Sorting players: checked-in, remaining active, then inactive (each in current rank order)", sheet.getName());
   }
 
   const dataRange = sheet.getDataRange();
   const data = dataRange.getValues();
   if (data.length <= 1) return "⚠️ No player data found on tab: " + sheet.getName();
 
-  const displayData = dataRange.getDisplayValues();
   const formulas = dataRange.getFormulas();
   const backgrounds = dataRange.getBackgrounds();
 
@@ -1151,35 +1163,77 @@ function sortActivePlayersForSheet(sheet) {
   let scoreWidth = headerRow.length;
 
   const col = typeof buildColMap === "function" ? buildColMap(headerRow) : {};
-  if (!hasCol(col.first)) col.first = headerRow.findIndex(h => /first/i.test(h));
-  if (!hasCol(col.last))  col.last  = headerRow.findIndex(h => /last/i.test(h));
+  if (!hasCol(col.first)) col.first = headerRow.findIndex(h => /first/i.test(String(h || "")));
+  if (!hasCol(col.last))  col.last  = headerRow.findIndex(h => /last/i.test(String(h || "")));
 
-  const maxPtsPerWeek = (typeof MAX_POINTS_PER_WEEK !== "undefined") ? MAX_POINTS_PER_WEEK : 45;
+  const scoreHeadersLower = headerRow.map(h => String(h || "").trim().toLowerCase());
+  const scoreCheckInIdx = scoreHeadersLower.findIndex(h => /check[\s_-]*in|checked/i.test(h));
 
-  const weekColIndices = [];
-  for (let w = 1; w <= 10; w++) {
-    const wCol = resolveCol(col, headerRow, ["w" + w, "W" + w, "Week " + w]);
-    if (hasCol(wCol)) weekColIndices.push({ week: w, idx: wCol });
-  }
+  const normOf = (s) => typeof normalizeName === "function"
+    ? normalizeName(s)
+    : String(s || "").toLowerCase().trim().replace(/\s+/g, " ");
 
-  // Find the latest week that has any scores entered, so prior standing strictly comes from weeks BEFORE it
-  let latestScoredWeek = 0;
-  for (let k = weekColIndices.length - 1; k >= 0; k--) {
-    const wObj = weekColIndices[k];
-    const hasScores = data.slice(1).some(r => r[wObj.idx] !== "" && r[wObj.idx] !== null && !isNaN(parseFloat(r[wObj.idx])));
-    if (hasScores) {
-      latestScoredWeek = wObj.week;
-      break;
+  const cleanP = (p) => {
+    if (p === null || p === undefined) return "";
+    if (typeof p === "number") p = p.toFixed(0);
+    return String(p).replace(/\D/g, "");
+  };
+
+  const isValidCheck = (val) => {
+    if (typeof isCheckInTrue === "function") return isCheckInTrue(val);
+    if (typeof isCheckInTrue_ === "function") return isCheckInTrue_(val);
+    if (val === null || val === undefined || val === false || val === "") return false;
+    if (val instanceof Date) return val.getFullYear() >= 2020;
+    const str = String(val).trim().toLowerCase();
+    return str === "x";
+  };
+
+  // 1. Read checked-in players from 'Sched <Group>'
+  const checkedInNames = new Set();
+  const checkedInPhoneCounts = {};
+  const schedSheet = ss.getSheetByName("Sched " + cleanGroup);
+
+  if (schedSheet && schedSheet.getLastRow() > 1) {
+    const schedData = schedSheet.getDataRange().getValues();
+    const sHeaders = schedData[0].map(h => String(h || "").trim().toLowerCase());
+
+    let sNameIdx = sHeaders.findIndex(h => /name|player/i.test(h));
+    if (sNameIdx === -1) sNameIdx = 0;
+
+    let sCheckIdx = sHeaders.findIndex(h => /check|checked|x/i.test(h));
+    if (sCheckIdx === -1) sCheckIdx = 2; // Column C default
+
+    let sPhoneIdx = sHeaders.findIndex(h => /phone|cell|mobile|contact|tel/i.test(h));
+    if (sPhoneIdx === -1) sPhoneIdx = 12; // Column M default
+
+    for (let r = 1; r < schedData.length; r++) {
+      const rawName = String(schedData[r][sNameIdx] || "").trim();
+      if (
+        !rawName ||
+        rawName.startsWith("---") ||
+        rawName.toLowerCase().startsWith("time:") ||
+        rawName.startsWith("SCHEDULE_WEEK") ||
+        (typeof isUnknownPlayerName === "function" && isUnknownPlayerName(rawName))
+      ) {
+        continue;
+      }
+
+      const checkVal = sCheckIdx < schedData[r].length ? schedData[r][sCheckIdx] : "";
+      if (isValidCheck(checkVal)) {
+        const nKey = normOf(rawName);
+        if (nKey) checkedInNames.add(nKey);
+
+        const pDigits = sPhoneIdx < schedData[r].length ? cleanP(schedData[r][sPhoneIdx]) : "";
+        if (pDigits.length >= 7) {
+          const tail = pDigits.slice(-7);
+          checkedInPhoneCounts[tail] = (checkedInPhoneCounts[tail] || 0) + 1;
+        }
+      }
     }
   }
-  const refWeek = latestScoredWeek > 0 ? latestScoredWeek : 1;
 
-  // Prior R columns strictly BEFORE refWeek (e.g., for Week 10: r9, r8, r7, ..., r0)
-  const priorRCols = [];
-  for (let w = refWeek - 1; w >= 0; w--) {
-    const rIdx = resolveCol(col, headerRow, ["r" + w, "R" + w]);
-    if (hasCol(rIdx)) priorRCols.push(rIdx);
-  }
+  // 2. Build authoritative current rank lookup (Rankings <Group> -> Score <Group> R10..R0 / RNum)
+  const rankInfo = buildAuthoritativeRankLookup(ss, cleanGroup, sheet);
 
   const adjustRowFormula = (formulaStr, oldRow, newRow) => {
     if (!formulaStr || !String(formulaStr).startsWith("=") || oldRow === newRow) return formulaStr;
@@ -1194,13 +1248,13 @@ function sortActivePlayersForSheet(sheet) {
     });
   };
 
-  let activeEntries = [];
-  let inactiveEntries = [];
-  let seenNames = new Set();
+  const checkedInEntries = [];
+  const remainingActiveEntries = [];
+  const inactiveEntries = [];
+  const seenNames = new Set();
 
   for (let i = 1; i < data.length; i++) {
     const row = data[i];
-    const dispRow = displayData[i];
 
     const first = hasCol(col.first) ? String(row[col.first] || "").trim() : "";
     const last  = hasCol(col.last)  ? String(row[col.last]  || "").trim() : "";
@@ -1210,7 +1264,7 @@ function sortActivePlayersForSheet(sheet) {
 
     if (!fullName || (typeof isUnknownPlayerName === "function" && isUnknownPlayerName(fullName))) continue;
 
-    const normKey = typeof normalizeName === "function" ? normalizeName(fullName) : fullName.toLowerCase();
+    const normKey = normOf(fullName);
     if (normKey && seenNames.has(normKey)) continue;
     if (normKey) seenNames.add(normKey);
 
@@ -1219,87 +1273,54 @@ function sortActivePlayersForSheet(sheet) {
       : "ACTIVE";
     const isActive = (rawStatus !== "INACTIVE" && rawStatus !== "FALSE" && rawStatus !== "NO" && rawStatus !== "QUIT" && rawStatus !== "DROPPED");
 
-    let cumScore = 0;
-    let weeksPlayed = 0;
-    for (let k = 0; k < weekColIndices.length; k++) {
-      const wVal = row[weekColIndices[k].idx];
-      if (wVal !== "" && wVal !== null && wVal !== undefined) {
-        const num = parseFloat(wVal);
-        if (!isNaN(num)) {
-          cumScore += num;
-          weeksPlayed++;
-        }
-      }
-    }
+    const phoneColIdx = hasCol(col.phone) ? col.phone : col.mobile;
+    const rowPhone = hasCol(phoneColIdx) ? cleanP(row[phoneColIdx]) : "";
+    const phoneTail = rowPhone.length >= 7 ? rowPhone.slice(-7) : "";
+
+    const isCheckedIn = Boolean(
+      (normKey && checkedInNames.has(normKey)) ||
+      (phoneTail && checkedInPhoneCounts[phoneTail] === 1) ||
+      (scoreCheckInIdx !== -1 && isValidCheck(row[scoreCheckInIdx]))
+    );
+
+    const rankEntry = rankInfo.getRankForPlayer(fullName, i);
 
     const entry = {
       name: fullName,
-      firstName: first,
-      lastName: last,
-      status: isActive ? "ACTIVE" : rawStatus,
+      isCheckedIn: isCheckedIn,
       isActive: isActive,
-      playedThisWeek: true, // Ignore whether they played this week
-      cumScore: cumScore,
-      total: cumScore,
-      weeksPlayed: weeksPlayed,
-      weeks: weeksPlayed,
+      currentRank: rankEntry.rank,
       row: row.slice(),
-      dispRow: dispRow.slice(),
       formulas: formulas[i] ? formulas[i].slice() : [],
       backgrounds: backgrounds[i] ? backgrounds[i].slice() : [],
       origIdx: i
     };
 
-    if (isActive) activeEntries.push(entry);
-    else inactiveEntries.push(entry);
+    if (isCheckedIn) {
+      checkedInEntries.push(entry);
+    } else if (isActive) {
+      remainingActiveEntries.push(entry);
+    } else {
+      inactiveEntries.push(entry);
+    }
   }
 
-  // Resolve prior standing strictly from r(refWeek - 1) .. r0 (never current Rankings or R(refWeek))
-  const numActive = activeEntries.length;
-  activeEntries.forEach(p => {
-    const maxPts = maxPtsPerWeek * p.weeksPlayed;
-    const cumPct = maxPts > 0 ? (p.cumScore / maxPts) : 0;
-
-    let priorCell = "";
-    for (let c = 0; c < priorRCols.length; c++) {
-      const candidate = String(p.dispRow[priorRCols[c]] || "").trim();
-      if (candidate !== "") {
-        priorCell = candidate;
-        break;
-      }
-    }
-
-    const prev = safeParseRankVal(priorCell, null, Math.max(1, numActive));
-    p.maxPts = maxPts;
-    p.maxPtsForPlayedWeeks = maxPts;
-    p.pct = cumPct * 100;
-    p.cumPct = cumPct;
-    p.hasPrior = prev.hasPrior;
-    p.prevRank = prev.hasPrior ? prev.rank : 0;
-    p.priorRank = prev.hasPrior ? prev.rank : 0;
-    p.priorNumPeople = prev.numPeople;
-    p.priorPercent = prev.percent;
-    p.priorRawStr = prev.rawStr;
-  });
-
-  // Compute bounded rankings across all active players
-  const rankedActive = computeMixedRankings(activeEntries);
-  rankedActive.sort((a, b) => a.rank - b.rank);
-
-  // Sort inactive players below active players by cumulative Pt % descending
-  inactiveEntries.forEach(p => {
-    const maxPts = maxPtsPerWeek * p.weeksPlayed;
-    p.maxPts = maxPts;
-    p.pct = maxPts > 0 ? (p.cumScore / maxPts) * 100 : 0;
-    p.cumPct = maxPts > 0 ? (p.cumScore / maxPts) : 0;
-  });
-  inactiveEntries.sort((a, b) => {
-    if (Math.abs(b.pct - a.pct) > 1e-6) return b.pct - a.pct;
-    if (b.cumScore !== a.cumScore) return b.cumScore - a.cumScore;
+  // 3. Sort each bucket independently by current rank order (tie-breaking by prior row order)
+  const byCurrentRank = (a, b) => {
+    if (Math.abs(a.currentRank - b.currentRank) > 0.0001) return a.currentRank - b.currentRank;
     return a.origIdx - b.origIdx;
-  });
+  };
 
-  const orderedEntries = [...rankedActive, ...inactiveEntries];
+  checkedInEntries.sort(byCurrentRank);
+  remainingActiveEntries.sort(byCurrentRank);
+  inactiveEntries.sort(byCurrentRank);
+
+  const orderedEntries = [
+    ...checkedInEntries,
+    ...remainingActiveEntries,
+    ...inactiveEntries
+  ];
+
   orderedEntries.forEach(e => {
     if (e.row.length > scoreWidth) scoreWidth = e.row.length;
   });
@@ -1357,8 +1378,9 @@ function sortActivePlayersForSheet(sheet) {
     } catch (e) {}
   }
 
-  return `✅ Sorted '${sheet.getName()}' using bounded rankings: ${rankedActive.length} active, ${inactiveEntries.length} inactive.`;
+  return `✅ Sorted '${sheet.getName()}' by current rank (${rankInfo.sourceLabel}): ${checkedInEntries.length} checked-in, ${remainingActiveEntries.length} active (not checked in), ${inactiveEntries.length} inactive.`;
 }
+
 
 
 
@@ -1575,117 +1597,6 @@ function findPlayerAcrossGroups(payload) {
 
 
 
-
-
-
-/**
- * Searches the schedule sheet by Exact Full Name (First + Last) OR Phone,
- * and records check-in status with a timestamp (or clears it to "").
- */
-/**
- * Searches the schedule sheet by Exact Full Name (First + Last) first,
- * falling back to unique 7-digit phone tail, and records check-in status
- * with a timestamp (or clears it to "").
- */
-function updatePlayerCheckInInSheet(sheetName, targetPlayer, checkedState, timestamp) {
-  logDebug("updatePlayerCheckInInSheet", "Updating check-in", { sheetName, targetPlayer, checkedState });
-  if (!sheetName || !targetPlayer) return { success: false, message: "Missing parameter" };
-
-  const ss = getDb();
-  let cleanGroupName = String(sheetName).replace(/^(Score|Sched|Rankings)\s*/i, "").trim();
-  let schedSheet = ss.getSheetByName("Sched " + cleanGroupName) || ss.getSheetByName(sheetName);
-
-  if (!schedSheet) return { success: false, message: "Sheet not found: " + sheetName };
-
-  const data = schedSheet.getDataRange().getValues();
-  if (!data || data.length <= 1) return { success: false, message: "No data in sheet" };
-
-  const cleanStr = str => String(str || "").replace(/[\u00A0\s]+/g, " ").trim().toLowerCase();
-  const normOf = str => typeof normalizeName === "function" ? normalizeName(str) : cleanStr(str);
-
-  const getDigits = val => {
-    if (val === null || val === undefined) return "";
-    if (typeof val === "number") return val.toFixed(0);
-    return String(val).replace(/\D/g, "");
-  };
-
-  let headerRowIdx = 0;
-  let nameIdx = -1;
-  let phoneIdx = -1;
-  let checkInIdx = -1;
-
-  for (let r = 0; r < Math.min(data.length, 5); r++) {
-    const rowHeaders = data[r].map(h => cleanStr(h).replace(/[\s\-_]/g, ""));
-    const tempNameIdx = rowHeaders.findIndex(h => h.includes("player") || h.includes("name"));
-
-    if (tempNameIdx !== -1) {
-      headerRowIdx = r;
-      nameIdx = tempNameIdx;
-      phoneIdx = rowHeaders.findIndex(h => h.includes("phone") || h.includes("mobile") || h.includes("cell"));
-      checkInIdx = rowHeaders.findIndex(h => h.includes("checkin") || h.includes("status") || h === "x");
-      break;
-    }
-  }
-
-  if (nameIdx === -1) nameIdx = 0;
-  if (checkInIdx === -1) checkInIdx = 2; // Default Col C
-  if (phoneIdx === -1) phoneIdx = 12;   // Default Col M (index 12)
-
-  let targetFullName = "";
-  let targetPhone = "";
-
-  if (typeof targetPlayer === "object" && targetPlayer !== null) {
-    targetFullName = targetPlayer.name || `${targetPlayer.first || ""} ${targetPlayer.last || ""}`.trim();
-    targetPhone = targetPlayer.phone || targetPlayer.cell || targetPlayer.mobile || "";
-  } else {
-    targetFullName = String(targetPlayer || "");
-    targetPhone = targetFullName;
-  }
-
-  const targetNorm = normOf(targetFullName);
-  const targetDigits = getDigits(targetPhone);
-  const targetTail = targetDigits.length >= 7 ? targetDigits.slice(-7) : "";
-
-  const updateTime = timestamp || new Date();
-  let matchedRow = -1;
-  let phoneCandidateRows = [];
-
-  for (let r = headerRowIdx + 1; r < data.length; r++) {
-    let pName = normOf(data[r][nameIdx]);
-    let pPhone = phoneIdx !== -1 && data[r][phoneIdx] ? getDigits(data[r][phoneIdx]) : "";
-
-    if (!pName && !pPhone) continue;
-
-    if (targetNorm && pName === targetNorm) {
-      matchedRow = r + 1;
-      break;
-    }
-    if (targetTail && pPhone.length >= 7 && pPhone.endsWith(targetTail)) {
-      phoneCandidateRows.push(r + 1);
-    }
-  }
-
-  if (matchedRow === -1 && phoneCandidateRows.length === 1) {
-    matchedRow = phoneCandidateRows[0];
-  }
-
-  if (matchedRow === -1) {
-    return { success: false, message: `Player '${targetFullName || targetPlayer}' not found on sheet` };
-  }
-
-  const checkInValue = checkedState ? updateTime : "";
-  schedSheet.getRange(matchedRow, checkInIdx + 1).setValue(checkInValue);
-
-  if (checkedState && typeof updateScoreSheetTimestamp === "function") {
-    try {
-      updateScoreSheetTimestamp(cleanGroupName, targetFullName || targetPlayer, "Last Check-In", updateTime);
-    } catch (e) {
-      logDebug("updatePlayerCheckInInSheet", "Warning: Failed to update Score Sheet timestamp", e.toString());
-    }
-  }
-
-  return { success: true, message: "Updated check-in" };
-}
 
 
 
@@ -2557,10 +2468,6 @@ function rebuildSchedSheetOrder(ss, cleanGroupName, activePlayers, inactivePlaye
 
 
 
-
-// Header array structure across schedule generators:
-let headers = ["Player Name", "Court", "Check-In", "Game 1", "Game 2", "Game 3", "Game 4", "Game 5", "Game 6", "Total", "Entered", "W", "Phone"];
-
 function submitCourtScores(payload) {
   return executeWithLock(function () {
     const rawGroup = payload && (payload.group || payload.groupName || payload.sheet || "");
@@ -3002,7 +2909,6 @@ function rescheduleFromCheckInsCore(targetParam, courtsParam, forceIntegrateByes
     };
     const isValidCheck = (val) => {
       if (typeof isCheckInTrue === "function") return isCheckInTrue(val);
-      if (typeof isValidCheckInCell_ === "function") return isValidCheckInCell_(val);
       if (val === null || val === undefined || val === false || val === "") return false;
       if (val instanceof Date) return val.getFullYear() >= 2020;
       const str = String(val).trim().toLowerCase();
