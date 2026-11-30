@@ -573,28 +573,61 @@ async function submitAdminRegistration() {
 }
 
 
-
 async function runAdmin(actionName, extraPayload = {}) {
   const statusEl = document.getElementById('adminStatus');
   const groupName = extraPayload.groupName || extraPayload.group || getAdminSelectedGroup();
+  const cleanGroup = String(groupName || '').replace(/^(Score|Sched)\s*/i, '').trim();
 
-  if (statusEl) statusEl.innerText = `Executing ${actionName}...`;
+  if (statusEl) statusEl.innerText = `⏳ Executing ${actionName}...`;
 
   const payload = {
-    group: groupName,
-    groupName: groupName,
-    scoreSheetName: "Score " + groupName.replace(/^(Score|Sched)\s*/i, ""),
-    sheet: "Sched " + groupName.replace(/^(Score|Sched)\s*/i, ""),
+    group: cleanGroup,
+    groupName: cleanGroup,
+    scoreSheetName: 'Score ' + cleanGroup,
+    sheet: 'Sched ' + cleanGroup,
     ...extraPayload
   };
 
   try {
     const res = await apiCall(actionName, payload);
-    if (res && (res.success !== false && !res.error)) {
-      if (statusEl) statusEl.innerText = `✅ Command ${actionName} completed: ${res.message || 'Success'}`;
+    const isStringRes = typeof res === 'string';
+    const isError = isStringRes
+      ? /^(error|⚠️|❌)/i.test(res.trim())
+      : (!res || res.success === false || Boolean(res.error));
+
+    if (!isError) {
+      const msg = isStringRes ? res : (res.message || res.data || 'Success');
+      if (statusEl) statusEl.innerText = `✅ ${msg}`;
+
+      // Invalidate cache & reload UI whenever order, scores, check-ins, or schedules change
+      const refreshActions = [
+        'sortActivePlayersForSheet',
+        'sortScheduleSheet',
+        'sortSchedSheet',
+        'resetCheckInsAndSchedData',
+        'updateRankings',
+        'advanceWeek'
+      ];
+
+      if (refreshActions.includes(actionName) || /sort|sched|rank|score|checkin|reset/i.test(actionName)) {
+        if (typeof invalidateAdminCache === 'function') {
+          invalidateAdminCache(cleanGroup);
+        }
+        if (window.groupRosterCache) {
+          delete window.groupRosterCache[cleanGroup];
+          delete window.groupRosterCache[groupName];
+        }
+        if (typeof loadAdminPlayerStatusCache === 'function') {
+          await loadAdminPlayerStatusCache(cleanGroup, true);
+        }
+        if (typeof refreshAdminScheduleView === 'function') {
+          await refreshAdminScheduleView(cleanGroup);
+        }
+      }
+
       return res;
     } else {
-      const errMsg = res ? (res.message || res.error || 'Error') : 'Error';
+      const errMsg = isStringRes ? res : (res?.message || res?.error || 'Error');
       if (statusEl) statusEl.innerText = `❌ Command failed: ${errMsg}`;
       return res;
     }
@@ -604,6 +637,8 @@ async function runAdmin(actionName, extraPayload = {}) {
     throw err;
   }
 }
+
+
 
 async function getAdminPdf() {
   const groupName = getAdminSelectedGroup();

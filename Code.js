@@ -1378,9 +1378,92 @@ function sortActivePlayersForSheet(sheet) {
     } catch (e) {}
   }
 
+  const schedSyncMsg = syncSchedSheetRosterOrder(ss, cleanGroup, orderedEntries);
+
   return `✅ Sorted '${sheet.getName()}' by current rank (${rankInfo.sourceLabel}): ${checkedInEntries.length} checked-in, ${remainingActiveEntries.length} active (not checked in), ${inactiveEntries.length} inactive.`;
 }
 
+
+/**
+ * Reorders ONLY the player columns (Name, Rank, Check-In, Phone) on "Sched <Group>"
+ * to match the sorted order from Score <Group>, leaving court grid columns/rows untouched.
+ */
+function syncSchedSheetRosterOrder(ss, cleanGroup, orderedEntries) {
+  const schedSheet = ss.getSheetByName("Sched " + cleanGroup);
+  if (!schedSheet || schedSheet.getLastRow() <= 1) return "";
+
+  const lastRow = schedSheet.getLastRow();
+  const lastCol = schedSheet.getLastColumn();
+  const schedData = schedSheet.getRange(1, 1, lastRow, lastCol).getValues();
+  const sHeaders = schedData[0].map(h => String(h || "").trim().toLowerCase());
+
+  const sNameIdx  = sHeaders.findIndex(h => /name|player/i.test(h));
+  const nameCol   = sNameIdx !== -1 ? sNameIdx : 0; // Col A default
+  const rankCol   = sHeaders.findIndex(h => /^rank$|^rk$|^#$/i.test(h));
+  const checkCol  = sHeaders.findIndex(h => /check|checked|x/i.test(h));
+  const phoneCol  = sHeaders.findIndex(h => /phone|cell|mobile|contact|tel/i.test(h));
+
+  // Only touch player-identity columns so court assignments in the middle columns stay intact
+  const playerCols = [nameCol, rankCol, checkCol, phoneCol].filter(c => c >= 0 && c < lastCol);
+
+  const normOf = (s) => typeof normalizeName === "function"
+    ? normalizeName(s)
+    : String(s || "").toLowerCase().trim().replace(/\s+/g, " ");
+
+  // Map each player's sorted position from Score <Group>
+  const orderMap = new Map();
+  orderedEntries.forEach((entry, idx) => {
+    const key = normOf(entry.name);
+    if (key && !orderMap.has(key)) orderMap.set(key, idx);
+  });
+
+  // Collect only valid player rows on Sched <Group> (skip court headers/blank rows)
+  const playerRowIndices = [];
+  const playerTuples = [];
+
+  for (let r = 1; r < schedData.length; r++) {
+    const rawName = String(schedData[r][nameCol] || "").trim();
+    if (
+      !rawName ||
+      rawName.startsWith("---") ||
+      rawName.toLowerCase().startsWith("time:") ||
+      rawName.startsWith("SCHEDULE_WEEK") ||
+      (typeof isUnknownPlayerName === "function" && isUnknownPlayerName(rawName))
+    ) {
+      continue;
+    }
+
+    const nKey = normOf(rawName);
+    const sortRank = orderMap.has(nKey) ? orderMap.get(nKey) : (9000 + r);
+
+    playerRowIndices.push(r);
+    playerTuples.push({
+      sortRank,
+      origRow: r,
+      vals: playerCols.map(c => schedData[r][c])
+    });
+  }
+
+  if (playerTuples.length < 2) return "";
+
+  playerTuples.sort((a, b) => (a.sortRank - b.sortRank) || (a.origRow - b.origRow));
+
+  // Write sorted player cells back into their row slots without touching court columns
+  playerRowIndices.forEach((sheetRowIdx, i) => {
+    playerCols.forEach((colIdx, j) => {
+      schedData[sheetRowIdx][colIdx] = playerTuples[i].vals[j];
+    });
+  });
+
+  // Write back each player column individually so formulas/formatting in court columns are untouched
+  playerCols.forEach(colIdx => {
+    const colValues = schedData.slice(1).map(row => [row[colIdx]]);
+    schedSheet.getRange(2, colIdx + 1, colValues.length, 1).setValues(colValues);
+  });
+
+  SpreadsheetApp.flush();
+  return ` Synced ${playerTuples.length} rows on 'Sched ${cleanGroup}'.`;
+}
 
 
 
