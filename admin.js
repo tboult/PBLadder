@@ -322,7 +322,6 @@ function initAdminView() {
 
   loadAdminPlayerData(null, false);
   updateAdminSheetLinks(getAdminSelectedGroup());
-  updateAdminSheetLinks(newGroup);
 
   if (typeof adminPollingInterval !== 'undefined' && adminPollingInterval) {
     clearInterval(adminPollingInterval);
@@ -787,6 +786,7 @@ function setTargetGroup(newGroup) {
       el.textContent = newGroup;
     }
   });
+  updateAdminSheetLinks(newGroup);
 
   adminPlayersCache = null;
   adminCacheTimestamp = 0;
