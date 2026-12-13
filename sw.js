@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scpb-ladder-v20261130082542';
+const CACHE_NAME = 'scpb-ladder-v20261213160209';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
